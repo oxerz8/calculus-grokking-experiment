@@ -21,8 +21,8 @@ python -m pip install -e .
 python -m calculus_grokking --seed 0 --steps 400 --output runs\first
 ```
 
-The run writes `metrics.csv` (training and held-out token and exact-expression
-accuracy over time), `activations.npz`, a PCA plot, model weights, and run
+The run writes `metrics.csv`, a `metrics.png` plot of loss and train/held-out
+accuracy over time, `activations.npz`, a PCA plot, model weights, and run
 configuration to the output directory. Override the seed, dataset size, model,
 and training settings with `--help`. The split holds out entire input
 polynomials; both differentiation and integration are included. Metric curves

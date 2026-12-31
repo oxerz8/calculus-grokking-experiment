@@ -108,6 +108,55 @@ def evaluate(
     }
 
 
+def save_metric_plot(metrics_path: Path, output_path: Path) -> None:
+    with metrics_path.open(newline="", encoding="utf-8") as metrics_file:
+        rows = list(csv.DictReader(metrics_file))
+    if not rows:
+        raise ValueError(f"no metric rows found in {metrics_path}")
+
+    steps = np.asarray([int(row["step"]) for row in rows])
+    figure, axes = plt.subplots(3, 1, figsize=(9, 10), sharex=True)
+    axes[0].plot(
+        steps,
+        [float(row["loss"]) for row in rows],
+        color="tab:blue",
+        marker="o",
+        label="Training batch loss",
+    )
+    axes[0].set_ylabel("Cross-entropy loss")
+    axes[0].legend(frameon=False)
+
+    for axis, metric, title in (
+        (axes[1], "token_accuracy", "Character-token accuracy"),
+        (axes[2], "exact_accuracy", "Exact-expression accuracy"),
+    ):
+        axis.plot(
+            steps,
+            [float(row[f"train_{metric}"]) for row in rows],
+            color="tab:blue",
+            marker="o",
+            label="Train probe",
+        )
+        axis.plot(
+            steps,
+            [float(row[f"held_out_{metric}"]) for row in rows],
+            color="tab:orange",
+            marker="o",
+            label="Held-out probe",
+        )
+        axis.set_ylabel(title)
+        axis.set_ylim(-0.02, 1.02)
+        axis.legend(frameon=False)
+
+    for axis in axes:
+        axis.grid(alpha=0.25)
+    axes[-1].set_xlabel("Training step")
+    figure.suptitle("Training and held-out metrics")
+    figure.tight_layout()
+    figure.savefig(output_path, dpi=160)
+    plt.close(figure)
+
+
 @torch.no_grad()
 def save_activations(
     model: TinyCausalTransformer,
@@ -297,6 +346,7 @@ def main() -> None:
                     f"{row['train_exact_accuracy']:.3f}/{row['held_out_exact_accuracy']:.3f}"
                 )
 
+    save_metric_plot(metrics_path, output_dir / "metrics.png")
     torch.save(model.state_dict(), output_dir / "model.pt")
     save_activations(model, held_out_examples, vocabulary, device, output_dir)
     metadata = vars(args).copy()
