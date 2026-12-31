@@ -3,7 +3,9 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -11,6 +13,7 @@ from calculus_grokking.analyze_heads import (
     _controlled_pairs,
     _eligible_resample_examples,
     _forward,
+    _generate,
     _make_example,
     _prompt_batch,
     _teacher_forced_scores,
@@ -80,6 +83,53 @@ class HeadAnalysisTests(unittest.TestCase):
         )
         self.assertEqual(len(log_probabilities), len(examples))
         self.assertEqual(len(exact_rows), len(examples))
+
+    def test_generation_reads_logits_from_each_new_token_position(self) -> None:
+        model, vocabulary = self._model()
+        examples = [
+            _make_example("x", "D"),
+            _make_example("3*x^2+2*x+1", "D"),
+        ]
+        call_index = 0
+
+        def deterministic_forward(
+            _model: TinyCausalTransformer,
+            input_ids: torch.Tensor,
+            *_args: object,
+            **_kwargs: object,
+        ) -> SimpleNamespace:
+            nonlocal call_index
+            logits = torch.zeros(
+                *input_ids.shape, len(vocabulary.tokens), device=input_ids.device
+            )
+            for row, example in enumerate(examples):
+                position = (
+                    len(vocabulary.encode(example.source)) - 1
+                    if call_index == 0
+                    else input_ids.shape[1] - 1
+                )
+                target = vocabulary.encode(example.target) + [vocabulary.eos_id]
+                token = target[min(call_index, len(target) - 1)]
+                logits[row, position, token] = 10.0
+            call_index += 1
+            return SimpleNamespace(logits=logits)
+
+        with patch(
+            "calculus_grokking.analyze_heads._forward",
+            side_effect=deterministic_forward,
+        ):
+            predictions = _generate(
+                model,
+                examples,
+                vocabulary,
+                torch.device("cpu"),
+                batch_size=2,
+                max_new_tokens=max(
+                    len(vocabulary.encode(example.target)) + 1 for example in examples
+                ),
+            )
+
+        self.assertEqual(predictions, [example.target for example in examples])
 
     def test_attention_rows_map_answer_digits_and_input_terms(self) -> None:
         model, vocabulary = self._model()

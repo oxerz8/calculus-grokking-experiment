@@ -503,6 +503,8 @@ def _generate(
                     donor_heads=donor_heads,
                 )
             query_positions = torch.as_tensor(lengths, device=device) - 1
+            if token_index:
+                query_positions.fill_(ids.shape[1] - 1)
             next_logits = trace.logits[
                 torch.arange(len(batch), device=device), query_positions
             ].clone()
