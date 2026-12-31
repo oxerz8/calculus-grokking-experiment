@@ -1,15 +1,25 @@
 import csv
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from calculus_grokking.data import Example
-from calculus_grokking.experiment import save_activation_trajectory, save_metric_plot
+from calculus_grokking.experiment import (
+    _parse_args,
+    save_activation_trajectory,
+    save_metric_plot,
+)
 
 
 class MetricPlotTests(unittest.TestCase):
+    def test_default_training_run_uses_25k_steps(self) -> None:
+        with patch.object(sys, "argv", ["calculus_grokking"]):
+            self.assertEqual(_parse_args().steps, 25_000)
+
     def test_writes_plot_from_training_history(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             directory = Path(temporary_directory)

@@ -18,7 +18,7 @@ python -m pip install -e .
 ## Run
 
 ```powershell
-python -m calculus_grokking --seed 0 --steps 10000 --output runs\first
+python -m calculus_grokking --seed 0 --steps 25000 --output runs\first
 ```
 
 The run writes `metrics.csv`, a `metrics.png` plot of loss and train/held-out

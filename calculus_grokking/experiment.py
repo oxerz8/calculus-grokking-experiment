@@ -310,11 +310,11 @@ def save_activation_trajectory(
         loc="upper right",
     )
     if scatter is not None:
+        colorbar_axis = figure.add_axes([0.91, 0.15, 0.018, 0.7])
         figure.colorbar(
             scatter,
-            ax=axes.ravel().tolist(),
+            cax=colorbar_axis,
             label="Input polynomial degree",
-            shrink=0.85,
         )
     figure.suptitle("Held-out activations across training (shared PCA axes)")
     figure.subplots_adjust(left=0.08, right=0.88, bottom=0.08, top=0.9, wspace=0.2, hspace=0.35)
@@ -332,7 +332,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--max-degree", type=int, default=5)
     parser.add_argument("--coefficient-bound", type=int, default=3)
     parser.add_argument("--train-fraction", type=float, default=0.8)
-    parser.add_argument("--steps", type=int, default=10_000)
+    parser.add_argument("--steps", type=int, default=25_000)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--eval-every", type=int, default=250)
     parser.add_argument("--eval-size", type=int, default=32)
