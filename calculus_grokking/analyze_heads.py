@@ -67,8 +67,8 @@ def _forward(
     if position_ids is None:
         position_ids = torch.arange(
             sequence_length, device=input_ids.device
-        ).unsqueeze(0)
-    if position_ids.shape != input_ids.shape:
+        ).unsqueeze(0).expand_as(input_ids)
+    elif position_ids.shape != input_ids.shape:
         raise ValueError("position_ids must match input_ids")
 
     hidden = model.token_embedding(input_ids) + model.position_embedding(position_ids)

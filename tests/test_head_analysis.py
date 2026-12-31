@@ -47,6 +47,10 @@ class HeadAnalysisTests(unittest.TestCase):
         )
         base = _forward(model, ids, padding, positions)
         torch.testing.assert_close(base.logits, native_logits, rtol=3e-5, atol=3e-5)
+        default_positions = _forward(model, ids, padding)
+        torch.testing.assert_close(
+            default_positions.logits, native_logits, rtol=3e-5, atol=3e-5
+        )
 
         donor = _forward(model, ids.flip(0), padding.flip(0), positions.flip(0))
         patched = _forward(
@@ -75,11 +79,15 @@ class HeadAnalysisTests(unittest.TestCase):
 
     def test_attention_rows_map_answer_digits_and_input_terms(self) -> None:
         model, vocabulary = self._model()
-        example = _make_example("2*x^2+3*x+1", "I")
+        examples = [
+            _make_example("2*x^2+3*x+1", "I"),
+            _make_example("x^2+2*x+1", "I"),
+        ]
         rows = collect_attention_rows(
-            model, [example], vocabulary, torch.device("cpu"), 1, "trained"
+            model, examples, vocabulary, torch.device("cpu"), 2, "trained"
         )
 
+        targets = {example.input_expression: example.target for example in examples}
         self.assertTrue(any(row["target_role"] == "power" for row in rows))
         self.assertEqual(
             {row["input_term_power"] for row in rows},
@@ -89,7 +97,8 @@ class HeadAnalysisTests(unittest.TestCase):
         self.assertTrue(
             all(
                 row["input_term_character_count"] > 0
-                and row["target_char"] in example.target
+                and row["target_char"]
+                == targets[row["input_expression"]][row["target_char_index"]]
                 for row in rows
             )
         )
