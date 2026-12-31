@@ -452,8 +452,9 @@ def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
         raise ValueError(f"no records to save to {path.name}")
     import csv
 
+    fieldnames = list(dict.fromkeys(key for row in rows for key in row))
     with path.open("w", newline="", encoding="utf-8") as output_file:
-        writer = csv.DictWriter(output_file, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(output_file, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
 

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import csv
+from pathlib import Path
+import tempfile
 import unittest
 
 import torch
@@ -11,6 +14,7 @@ from calculus_grokking.analyze_heads import (
     _make_example,
     _prompt_batch,
     _teacher_forced_scores,
+    _write_rows,
     collect_attention_rows,
 )
 from calculus_grokking.data import Vocabulary, parse_polynomial
@@ -156,6 +160,28 @@ class HeadAnalysisTests(unittest.TestCase):
             self.assertEqual(donor.operation, example.operation)
             self.assertEqual(len(donor.source), len(example.source))
             self.assertNotEqual(donor.input_expression, example.input_expression)
+
+    def test_csv_writer_accepts_rows_with_different_fields(self) -> None:
+        rows = [
+            {"model": "trained", "analysis": "single_head"},
+            {
+                "model": "trained",
+                "analysis": "cross_operation",
+                "head_set_type": "random",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "ablation.csv"
+            _write_rows(path, rows)
+
+            with path.open(newline="", encoding="utf-8") as csv_file:
+                reader = csv.DictReader(csv_file)
+                fieldnames = reader.fieldnames
+                saved_rows = list(reader)
+
+        self.assertIn("head_set_type", fieldnames)
+        self.assertEqual(saved_rows[0]["head_set_type"], "")
+        self.assertEqual(saved_rows[1]["head_set_type"], "random")
 
 
 if __name__ == "__main__":
