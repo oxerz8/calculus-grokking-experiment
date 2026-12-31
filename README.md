@@ -115,6 +115,46 @@ Only the requested linear probes are trained. Probe accuracy indicates linear
 readability, not causal use; ablation and patching are activation interventions
 and do not by themselves establish a complete mechanism.
 
+### Attention and head-intervention analysis
+
+This read-only analysis uses the 1,000-polynomial, weight-decay-1.0, seed-0
+checkpoint at step 25,000. It measures each head's attention to input terms at
+teacher-forced coefficient/exponent answer positions, single-head resample
+ablation (including D-to-I and I-to-D transfer, random-head controls, and an
+untrained control), and one-coefficient head-output patching. Both polynomials
+in every patch pair come from the original held-out split; no synthetic
+polynomials are added. The regenerated split has 10 eligible same-length pairs
+for this checkpoint configuration.
+
+In Colab, mount Drive, pull the current code, and install it:
+
+```python
+from google.colab import drive
+drive.mount("/content/drive")
+```
+
+```python
+%cd /content/calculus-grokking-experiment
+!git pull
+!python -m pip install -e .
+```
+
+Run the analysis, choosing a new output folder that does not already exist:
+
+```python
+!python -m calculus_grokking.analyze_heads \
+  --run-dir "/content/drive/MyDrive/calculus-grokking/runs/n1000_d5_c3_lr0.001_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s0_t25000" \
+  --checkpoint-step 25000 \
+  --output-dir "/content/drive/MyDrive/calculus-grokking/runs/n1000_d5_c3_lr0.001_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s0_t25000/analysis_heads_step_00025000" \
+  --require-drive --device auto --batch-size 32 --max-pairs 32
+```
+
+The script restores only the model weights; optimizer state is not restored or
+used, and no training occurs. It writes attention, resample-ablation, and
+coefficient-patching CSVs, plots, `analysis_report.md`, and `summary.json` to
+the requested Drive folder. Attention is descriptive; intervention effects
+are evidence about the tested perturbations, not a complete mechanism.
+
 ## Metrics and limits
 
 Polynomial coefficients and integration targets use exact rational arithmetic.
