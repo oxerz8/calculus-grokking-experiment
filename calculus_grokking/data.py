@@ -10,7 +10,7 @@ from typing import Mapping
 Polynomial = dict[int, Fraction]
 PAD_TOKEN = "<pad>"
 EOS_TOKEN = "<eos>"
-CHARACTERS = "0123456789DxI:+-*/^x"
+CHARACTERS = "0123456789DxI:+-*/^x="
 
 
 def format_polynomial(coefficients: Mapping[int, Fraction | int]) -> str:
@@ -147,11 +147,14 @@ class Vocabulary:
 
 
 def _sample_polynomial(
-    rng: random.Random, max_degree: int, coefficient_bound: int
+    rng: random.Random,
+    max_degree: int,
+    coefficient_bound: int,
+    term_probability: float,
 ) -> Polynomial:
     coefficients: Polynomial = {}
     for exponent in range(max_degree + 1):
-        if rng.random() < 0.55:
+        if rng.random() < term_probability:
             coefficient = rng.randint(-coefficient_bound, coefficient_bound)
             if coefficient:
                 coefficients[exponent] = Fraction(coefficient)
@@ -167,6 +170,8 @@ def build_splits(
     coefficient_bound: int = 3,
     train_fraction: float = 0.8,
     seed: int = 0,
+    term_probability: float = 0.55,
+    equals_delimiter: bool = True,
 ) -> tuple[list[Example], list[Example]]:
     """Generate deterministic train/test examples split by whole polynomial."""
     if n_polynomials < 2:
@@ -175,6 +180,8 @@ def build_splits(
         raise ValueError("max_degree must be nonnegative and coefficient_bound positive")
     if not 0 < train_fraction < 1:
         raise ValueError("train_fraction must be between 0 and 1")
+    if not 0 <= term_probability <= 1:
+        raise ValueError("term_probability must be between 0 and 1")
     possible = (2 * coefficient_bound + 1) ** (max_degree + 1) - 1
     if n_polynomials > possible:
         raise ValueError(f"at most {possible} nonzero polynomials are available")
@@ -182,7 +189,9 @@ def build_splits(
     rng = random.Random(seed)
     polynomials: dict[str, Polynomial] = {}
     while len(polynomials) < n_polynomials:
-        coefficients = _sample_polynomial(rng, max_degree, coefficient_bound)
+        coefficients = _sample_polynomial(
+            rng, max_degree, coefficient_bound, term_probability
+        )
         polynomials.setdefault(format_polynomial(coefficients), coefficients)
 
     expressions = list(polynomials)
@@ -203,7 +212,7 @@ def build_splits(
                 )
                 examples.append(
                     Example(
-                        source=f"{operation}:{expression}",
+                        source=f"{operation}:{expression}{'=' if equals_delimiter else ''}",
                         target=format_polynomial(target_coefficients),
                         operation=operation,
                         input_expression=expression,

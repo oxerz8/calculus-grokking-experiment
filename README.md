@@ -1,9 +1,8 @@
 # calculus-grokking-experiment
 
-A reproducible starter experiment for studying whether a small transformer learns
-to differentiate and integrate canonical polynomial expressions, and what its
-internal activations encode. Grokking is a hypothesis to test, not a promised
-outcome.
+A reproducible experiment for studying whether a small causal transformer
+learns polynomial differentiation and integration, and what its internal
+activations encode. Grokking is a hypothesis to test, not a promised outcome.
 
 ## Setup
 
@@ -15,37 +14,87 @@ python -m venv .venv
 python -m pip install -e .
 ```
 
-## Run
+## Google Colab and Drive
 
-```powershell
-python -m calculus_grokking --seed 0 --steps 25000 --output runs\first
+After cloning and installing the current project revision in Colab, mount Drive
+before starting a run:
+
+```python
+from google.colab import drive
+drive.mount("/content/drive")
 ```
 
-The run writes `metrics.csv`, a `metrics.png` plot of loss and train/held-out
-accuracy over time, `activations.npz`, a final `activations_pca.png`, an
-`activations_pca_over_time.png` panel plot, model weights, and run configuration
-to the output directory. The PCA-over-time panels use the same PCA axes across
-the initial model and checkpoints (every 1,000 steps by default), making
-representation movement comparable. The raw checkpoint activations and their
-shared-axis PCA coordinates are in `activations_over_time.npz`. Override the
-seed, dataset size, model, and training settings with `--help`. The split holds
-out entire input
-polynomials; both differentiation and integration are included. Metric curves
-use fixed, seeded probe samples of up to `--eval-size` examples per split,
-evaluated every 250 steps by default; the final activation export covers every
-held-out example.
+Run with the output root on the mounted Drive filesystem:
 
-Polynomial coefficients and integration results use exact rational arithmetic.
-Token accuracy measures generated character tokens and EOS termination;
-exact-expression accuracy parses the generated polynomial and compares its
-rational coefficients and powers, so equivalent expressions can be exact even
-when their text differs. Integration omits the arbitrary constant. PCA colors
-points by input degree and uses different markers for differentiation and
-integration; it does not assume a circular representation.
+```python
+!python -m calculus_grokking --device auto --seed 0 --require-drive --output /content/drive/MyDrive/calculus-grokking-experiment/runs
+```
+
+Defaults are 5,000 unique polynomials split 80/20 by whole polynomial,
+25,000 maximum steps, batch size 512, learning rate 1e-3, AdamW betas
+(0.9, 0.98), weight decay 0.1, dropout 0, one transformer layer, d_model 128,
+four attention heads, feed-forward width 512, ReLU, and LayerNorm enabled.
+Every prompt ends in `=`, whose position predicts the first answer token.
+These settings can be overridden with CLI options; run
+`python -m calculus_grokking --help` for the complete list.
+
+The output directory is named with the major configuration and seed. The
+configuration JSON is written at startup and refreshed during training.
+Every 500 steps, metrics are appended and flushed to `metrics.csv`; the
+log-step-axis `metrics.png` is refreshed at the same time. Metrics include
+teacher-forced train loss on a fixed seeded subset of up to 500 training
+examples and held-out loss on every held-out example, plus generated token and
+exact-expression accuracy for D and I separately and total weight norm.
+The overall held-out exact accuracy is also recorded and drives early stopping:
+training stops after it is strictly above 99% for five consecutive evaluations.
+Use `--no-early-stopping` to disable this behavior.
+
+Every 1,000 steps, optimizer/model/RNG state is saved in a resumable checkpoint
+under `checkpoints/`, and the shared-axis PCA activation trajectory is refreshed.
+The final run also saves the model, activations, static PCA plot, and final
+metrics plot. Since output is written directly to the specified mounted Drive
+path, these files persist if the Colab runtime disconnects.
+
+To resume, pass a checkpoint from that run; the output folder is inferred from
+the checkpoint path. Keep the same training configuration and total `--steps`:
+
+```python
+!python -m calculus_grokking --device auto --seed 0 --require-drive --steps 25000 --resume-checkpoint "/content/drive/MyDrive/calculus-grokking-experiment/runs/<run-folder>/checkpoints/step_00001000.pt"
+```
+
+Check that files are visible in Drive from Colab:
+
+```python
+from pathlib import Path
+
+run_dir = Path("/content/drive/MyDrive/calculus-grokking-experiment/runs/<run-folder>")
+for name in ("run.json", "metrics.csv", "metrics.png", "checkpoints"):
+    print(name, (run_dir / name).exists())
+```
+
+### Reproducing the previous model/training configuration
+
+The previous data/model/optimizer settings remain selectable:
+
+```powershell
+python -m calculus_grokking --seed 0 --num_polys 256 --steps 25000 --batch_size 64 --learning_rate 0.0003 --weight_decay 0.01 --betas 0.9 0.999 --num_layers 2 --d-model 64 --ff-width 256 --dropout 0.1 --no-equals-delimiter --eval-every 250 --train-eval-size 64 --no-early-stopping --output runs
+```
+
+The updated evaluation still uses a fixed train subset and evaluates all
+held-out examples, rather than the previous small random probes.
+
+## Metrics and limits
+
+Polynomial coefficients and integration targets use exact rational arithmetic.
+Generated-token accuracy compares character sequences including EOS;
+exact-expression accuracy parses generated polynomials and compares exact
+rational coefficients and powers, so equivalent expressions can count as
+exact. Integration omits the arbitrary constant. PCA uses activations at the
+final prompt token (`=` by default), with points colored by input degree and
+marked by operation; it assumes no circular geometry.
 
 This controlled polynomial task does not discover unknown special functions or
-solve general integration. A delayed rise in held-out accuracy may or may not
-occur for a given configuration.
+solve general integration. Held-out generalization may or may not emerge.
 
 ## Tests
 

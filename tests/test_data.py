@@ -2,6 +2,8 @@ import unittest
 from fractions import Fraction
 
 from calculus_grokking.data import (
+    CHARACTERS,
+    Vocabulary,
     build_splits,
     differentiate,
     equivalent_polynomials,
@@ -62,6 +64,17 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(differentiate(source_coefficients), target_coefficients)
             else:
                 self.assertEqual(integrate(source_coefficients), target_coefficients)
+
+    def test_equals_delimiter_is_configurable_and_in_vocabulary(self) -> None:
+        with_delimiter, _ = build_splits(n_polynomials=8, seed=19)
+        without_delimiter, _ = build_splits(
+            n_polynomials=8, seed=19, equals_delimiter=False
+        )
+        self.assertIn("=", CHARACTERS)
+        self.assertTrue(all(example.source.endswith("=") for example in with_delimiter))
+        self.assertTrue(all(not example.source.endswith("=") for example in without_delimiter))
+        self.assertEqual(with_delimiter[0].input_expression, without_delimiter[0].input_expression)
+        self.assertIn("=", Vocabulary().token_to_id)
 
 
 if __name__ == "__main__":
