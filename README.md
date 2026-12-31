@@ -155,14 +155,16 @@ are evidence about the tested perturbations, not a complete mechanism.
 
 ### Single-position coefficient patching
 
-For at least 200 pairs, use this focused read-only analysis. It selects
+For 200 pairs, use this focused read-only analysis. It selects
 counterfactual variants of original held-out anchors, changing exactly one
 coefficient while preserving term support. Variants are excluded from both the
 training and original held-out splits. It runs D and I separately, teacher-forces
 the correct target prefix, and patches one of all four heads at only the query
 position predicting the first differing coefficient character. The report
 includes the change in correct-token-versus-donor-token logit margin and a 95%
-cluster-bootstrap interval over original held-out anchors.
+cluster-bootstrap interval over original held-out anchors. It also evaluates
+the full train and held-out splits and stops before patching if either held-out
+operation's exact accuracy is below 80%.
 
 In Colab, mount Drive, then fetch this branch's analysis code and install it.
 Use a new output directory that does not already exist:
@@ -178,11 +180,57 @@ Use a new output directory that does not already exist:
   --require-drive --device auto --pairs 200 --batch-size 32
 ```
 
-The output includes pair, per-direction observation, and per-head summary CSVs,
-`analysis_report.md`, and `summary.json`. The confidence intervals describe
-pair-sampling uncertainty, not variation across independently trained models.
-Checkpoint weights are read-only; no training or optimizer-state restoration
-occurs.
+The output includes full-split accuracy, pair, per-direction observation,
+per-head summary, and paired I-minus-D CSVs, `analysis_report.md`, and
+`summary.json`. The confidence intervals describe pair-sampling uncertainty,
+not variation across independently trained models. Checkpoint weights are
+read-only; no training or optimizer-state restoration occurs.
+
+### Seed-1 replication
+
+The training seed controls polynomial generation and the train/held-out shuffle
+as well as model initialization and training randomness. Seed 1 therefore uses
+a different generated dataset and split from seed 0. Keep every other run
+setting unchanged and use a separate Drive output root:
+
+```python
+!python -m calculus_grokking \
+  --require-drive \
+  --output "/content/drive/MyDrive/calculus-grokking/runs_seed1" \
+  --seed 1 --num-polys 1000 --max-degree 5 --coefficient-bound 3 \
+  --term-probability 0.55 --train-fraction 0.8 \
+  --steps 25000 --eval-every 500 --batch-size 512 --train-eval-size 500 \
+  --d-model 128 --heads 4 --num-layers 1 --ff-width 512 \
+  --activation relu --layer-norm --dropout 0 \
+  --learning-rate 1e-3 --weight-decay 1.0 --betas 0.9 0.98 \
+  --checkpoint-every 1000 --activation-every 1000 --activation-size 64 \
+  --early-stop-threshold 0.99 --early-stop-evaluations 5 \
+  --device auto
+```
+
+The run directory name records `_s1_t25000`; the actual full-train and
+full-held-out exact accuracies are computed by the checkpoint analysis below.
+Do not disable early stopping. If it stops before step 25,000, use its final
+checkpoint to obtain accuracies; the analysis reports that no step-25,000
+patching was performed. If this seed-1 output root already contains a run, the
+trainer adds a `_run2` suffix; use the actual run directory it prints below.
+
+After confirming both held-out exact accuracies are at least 80%, rerun the
+position patcher with the seed-1 step-25,000 checkpoint and the existing seed-0
+observations CSV. This creates a new analysis folder under the seed-1 run:
+
+```python
+!python -m calculus_grokking.analyze_position_patching \
+  --checkpoint "/content/drive/MyDrive/calculus-grokking/runs_seed1/n1000_d5_c3_lr0.001_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s1_t25000/checkpoints/step_00025000.pt" \
+  --output-dir "/content/drive/MyDrive/calculus-grokking/runs_seed1/n1000_d5_c3_lr0.001_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s1_t25000/position_patch_step_00025000_200pairs" \
+  --seed0-observations "/content/drive/MyDrive/calculus-grokking/runs/n1000_d5_c3_lr0.001_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s0_t25000/position_patch_step_00025000_200pairs/position_patch_observations.csv" \
+  --require-drive --device auto --pairs 200 --batch-size 32 \
+  --bootstrap-replicates 2000
+```
+
+The paired I-minus-D intervals use the same pairs, directions, and resampled
+anchor clusters within each seed. Head identities are summarized separately
+within seed; head numbers are not matched across seeds.
 
 ## Metrics and limits
 

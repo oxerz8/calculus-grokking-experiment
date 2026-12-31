@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 import csv
 import json
+import math
 from pathlib import Path
 import random
 import re
@@ -16,6 +17,7 @@ import torch
 
 from .analyze_heads import _forward, _make_example, _prompt_batch
 from .data import Example, Vocabulary, build_splits, format_polynomial, parse_polynomial
+from .experiment import evaluate
 from .model import TinyCausalTransformer
 
 
@@ -436,6 +438,93 @@ def _cluster_bootstrap_summary(
     return summary
 
 
+def _paired_operation_difference_summary(
+    rows: list[dict[str, Any]],
+    replicates: int,
+    seed: int,
+    model_seed: int,
+) -> list[dict[str, Any]]:
+    paired: dict[
+        tuple[int, str, int], dict[str, dict[str, float]]
+    ] = defaultdict(lambda: defaultdict(dict))
+    expected_directions = {"anchor_to_variant", "variant_to_anchor"}
+    for row in rows:
+        operation = str(row["operation"])
+        direction = str(row["direction"])
+        if operation not in {"D", "I"} or direction not in expected_directions:
+            raise ValueError("paired I-D analysis received an unknown operation or direction")
+        key = (
+            int(row["pair_id"]),
+            str(row["anchor_expression"]),
+            int(row["head"]),
+        )
+        if direction in paired[key][operation]:
+            raise ValueError("duplicate direction in paired I-D observations")
+        paired[key][operation][direction] = float(row["margin_change"])
+
+    by_head_anchor: dict[int, dict[str, list[float]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for (_pair_id, anchor, head), operations in paired.items():
+        if set(operations) != {"D", "I"}:
+            raise ValueError("paired I-D observations must include both operations")
+        if (
+            set(operations["D"]) != expected_directions
+            or set(operations["I"]) != expected_directions
+        ):
+            raise ValueError("paired I-D observations must include both directions")
+        difference = sum(
+            operations["I"][direction] - operations["D"][direction]
+            for direction in sorted(expected_directions)
+        ) / len(expected_directions)
+        by_head_anchor[head][anchor].append(difference)
+
+    summary: list[dict[str, Any]] = []
+    for head, by_anchor in sorted(by_head_anchor.items()):
+        anchors = sorted(by_anchor)
+        cluster_sums = np.asarray(
+            [sum(by_anchor[anchor]) for anchor in anchors], dtype=np.float64
+        )
+        cluster_counts = np.asarray(
+            [len(by_anchor[anchor]) for anchor in anchors], dtype=np.float64
+        )
+        point = float(cluster_sums.sum() / cluster_counts.sum())
+        rng = np.random.default_rng(seed + model_seed * 10_000 + head)
+        sampled = rng.integers(0, len(anchors), size=(replicates, len(anchors)))
+        means = cluster_sums[sampled].sum(axis=1) / cluster_counts[sampled].sum(axis=1)
+        low, high = np.quantile(means, [0.025, 0.975])
+        summary.append(
+            {
+                "seed": model_seed,
+                "head": head,
+                "pair_count": int(cluster_counts.sum()),
+                "directed_pair_count": int(2 * cluster_counts.sum()),
+                "anchor_cluster_count": len(anchors),
+                "mean_i_minus_d_margin_change": point,
+                "ci95_low": float(low),
+                "ci95_high": float(high),
+                "confidence_interval": (
+                    f"95% paired percentile cluster bootstrap, {replicates} "
+                    "replicates; resampled the same original held-out anchors "
+                    "for I and D"
+                ),
+            }
+        )
+    if not summary:
+        raise ValueError("no observations available for paired I-D analysis")
+    return summary
+
+
+def _read_observation_rows(path: Path) -> list[dict[str, str]]:
+    if not path.is_file():
+        raise FileNotFoundError(f"observation CSV does not exist: {path}")
+    with path.open(newline="", encoding="utf-8-sig") as source:
+        rows = list(csv.DictReader(source))
+    if not rows:
+        raise ValueError(f"observation CSV is empty: {path}")
+    return rows
+
+
 def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         raise ValueError(f"no rows to write to {path.name}")
@@ -444,6 +533,111 @@ def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
         writer = csv.DictWriter(output, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def _validate_run_configuration(configuration: dict[str, Any]) -> int:
+    model_seed = int(configuration["seed"])
+    if model_seed not in (0, 1):
+        raise ValueError("checkpoint seed must be 0 or 1")
+    expected_ints = {
+        "num_polys": 1_000,
+        "max_degree": 5,
+        "coefficient_bound": 3,
+        "heads": 4,
+        "num_layers": 1,
+        "d_model": 128,
+        "ff_width": 512,
+        "steps": 25_000,
+        "batch_size": 512,
+        "eval_every": 500,
+        "train_eval_size": 500,
+        "activation_every": 1_000,
+        "activation_size": 64,
+        "checkpoint_every": 1_000,
+        "early_stop_evaluations": 5,
+    }
+    if any(int(configuration[key]) != value for key, value in expected_ints.items()):
+        raise ValueError("checkpoint does not match the shared seed-0/seed-1 run settings")
+    expected_floats = {
+        "term_probability": 0.55,
+        "train_fraction": 0.8,
+        "learning_rate": 1e-3,
+        "weight_decay": 1.0,
+        "dropout": 0.0,
+        "early_stop_threshold": 0.99,
+    }
+    if any(
+        not math.isclose(
+            float(configuration[key]), value, rel_tol=0.0, abs_tol=1e-12
+        )
+        for key, value in expected_floats.items()
+    ):
+        raise ValueError("checkpoint does not match the shared seed-0/seed-1 run settings")
+    if [float(value) for value in configuration["betas"]] != [0.9, 0.98]:
+        raise ValueError("checkpoint AdamW betas must remain 0.9 and 0.98")
+    if (
+        not bool(configuration["equals_delimiter"])
+        or not bool(configuration["layer_norm"])
+        or str(configuration["activation"]) != "relu"
+        or bool(configuration["no_early_stopping"])
+        or str(configuration["device"]) != "auto"
+    ):
+        raise ValueError("checkpoint does not match the shared seed-0/seed-1 run settings")
+    return model_seed
+
+
+def _accuracy_report_lines(rows: list[dict[str, Any]]) -> list[str]:
+    lines = [
+        "| Split | Operation | Examples | Exact accuracy |",
+        "|---|---|---:|---:|",
+    ]
+    for row in rows:
+        lines.append(
+            f"| {row['split']} | {row['operation']} | {row['example_count']} | "
+            f"{row['exact_accuracy']:.4f} |"
+        )
+    return lines
+
+
+def _write_accuracy_only_result(
+    output_dir: Path,
+    checkpoint_label: str,
+    checkpoint_step: int,
+    model_seed: int,
+    accuracy_rows: list[dict[str, Any]],
+    status: str,
+    explanation: str,
+) -> None:
+    _write_csv(output_dir / "split_exact_accuracy.csv", accuracy_rows)
+    summary = {
+        "status": status,
+        "checkpoint": checkpoint_label,
+        "checkpoint_step": checkpoint_step,
+        "seed": model_seed,
+        "split_exact_accuracy": accuracy_rows,
+        "patching_performed": False,
+        "explanation": explanation,
+        "checkpoint_weights_modified": False,
+        "optimizer_state_restored_or_used": False,
+        "outputs": ["split_exact_accuracy.csv", "analysis_report.md", "summary.json"],
+    }
+    (output_dir / "summary.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    )
+    lines = [
+        "# Seeded-run exact accuracy",
+        "",
+        f"- Checkpoint: `{checkpoint_label}` (step {checkpoint_step:,}; seed {model_seed})",
+        "",
+        explanation,
+        "",
+        *_accuracy_report_lines(accuracy_rows),
+        "",
+        "No patching was performed.",
+    ]
+    (output_dir / "analysis_report.md").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8"
+    )
 
 
 def run_analysis(
@@ -456,30 +650,19 @@ def run_analysis(
     pair_count: int = 200,
     bootstrap_replicates: int = 2000,
     seed: int = 2026,
+    seed0_observations: Path | None = None,
 ) -> Path:
     configuration = checkpoint.get("configuration")
     if not isinstance(configuration, dict):
         raise ValueError("checkpoint does not contain its run configuration")
-    if int(checkpoint.get("step", -1)) != 25_000:
-        raise ValueError("this analysis expects the step-25,000 checkpoint")
-    if (
-        int(configuration["num_polys"]) != 1_000
-        or int(configuration["seed"]) != 0
-        or float(configuration["weight_decay"]) != 1.0
-        or int(configuration["max_degree"]) != 5
-        or int(configuration["coefficient_bound"]) != 3
-        or int(configuration["heads"]) != 4
-        or int(configuration["num_layers"]) != 1
-        or not bool(configuration["layer_norm"])
-    ):
+    model_seed = _validate_run_configuration(configuration)
+    checkpoint_step = int(checkpoint.get("step", -1))
+    if checkpoint_step < 0 or checkpoint_step > 25_000:
+        raise ValueError("checkpoint step must be between 1 and 25,000")
+    if batch_size < 1 or bootstrap_replicates < 1 or pair_count != 200:
         raise ValueError(
-            "checkpoint does not match the 1,000-poly d5/c3 1-layer "
-            "4-head pre-LayerNorm run"
-        )
-    if batch_size < 1 or bootstrap_replicates < 1 or pair_count < 200:
-        raise ValueError(
-            "batch size and bootstrap replicates must be positive and "
-            "pair_count must be at least 200"
+            "batch size and bootstrap replicates must be positive; "
+            "pair_count must be exactly 200"
         )
     if device == "cuda" and not torch.cuda.is_available():
         raise SystemExit("CUDA was requested but is unavailable")
@@ -502,13 +685,6 @@ def run_analysis(
     heldout_expressions = {example.input_expression for example in heldout}
     if training_expressions & heldout_expressions:
         raise ValueError("regenerated training and held-out splits overlap")
-    pairs = select_counterfactual_pairs(
-        training_expressions,
-        heldout_expressions,
-        max_degree=int(configuration["max_degree"]),
-        pair_count=pair_count,
-        seed=seed,
-    )
     vocabulary = Vocabulary()
     if configuration.get("vocabulary") != vocabulary.tokens:
         raise ValueError("checkpoint vocabulary differs from the current source")
@@ -529,12 +705,128 @@ def run_analysis(
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=False)
     print(f"Checkpoint: {checkpoint_label}")
-    print(f"Step: 25,000; device: {selected_device}")
+    print(f"Step: {checkpoint_step:,}; seed: {model_seed}; device: {selected_device}")
+    print("Only model weights are restored; no optimizer or training loop is used.")
+
+    evaluation_batch_size = int(configuration["batch_size"])
+    split_metrics = {
+        "train": evaluate(
+            model,
+            training,
+            vocabulary,
+            int(configuration["max_new_tokens"]),
+            int(configuration["max_sequence_length"]),
+            evaluation_batch_size,
+            selected_device,
+        ),
+        "held_out": evaluate(
+            model,
+            heldout,
+            vocabulary,
+            int(configuration["max_new_tokens"]),
+            int(configuration["max_sequence_length"]),
+            evaluation_batch_size,
+            selected_device,
+        ),
+    }
+    accuracy_rows: list[dict[str, Any]] = []
+    for split, examples in (("train", training), ("held_out", heldout)):
+        for operation in ("D", "I"):
+            accuracy_rows.append(
+                {
+                    "split": split,
+                    "operation": operation,
+                    "example_count": sum(
+                        example.operation == operation for example in examples
+                    ),
+                    "exact_accuracy": split_metrics[split][operation][
+                        "exact_accuracy"
+                    ],
+                    "token_accuracy": split_metrics[split][operation][
+                        "token_accuracy"
+                    ],
+                }
+            )
+    _write_csv(output_dir / "split_exact_accuracy.csv", accuracy_rows)
+    for row in accuracy_rows:
+        print(
+            f"{row['split']} {row['operation']} exact accuracy: "
+            f"{row['exact_accuracy']:.4f} ({row['example_count']} examples)"
+        )
+
+    low_heldout = [
+        row
+        for row in accuracy_rows
+        if row["split"] == "held_out" and row["exact_accuracy"] < 0.80
+    ]
+    if low_heldout:
+        failed_operations = ", ".join(str(row["operation"]) for row in low_heldout)
+        _write_accuracy_only_result(
+            output_dir,
+            checkpoint_label,
+            checkpoint_step,
+            model_seed,
+            accuracy_rows,
+            "heldout_below_80_percent",
+            (
+                f"Held-out exact accuracy is below 80% for operation(s) "
+                f"{failed_operations}; stop here. No head patching was run."
+            ),
+        )
+        print("Held-out exact accuracy below 80%; stopping before patching.")
+        return output_dir
+
+    if checkpoint_step != 25_000:
+        _write_accuracy_only_result(
+            output_dir,
+            checkpoint_label,
+            checkpoint_step,
+            model_seed,
+            accuracy_rows,
+            "checkpoint_before_step_25000",
+            (
+                "The run stopped before step 25,000. Full-split exact "
+                "accuracies are reported, but the requested step-25,000 "
+                "patching was not run."
+            ),
+        )
+        print("No step-25,000 checkpoint; stopping before patching.")
+        return output_dir
+
+    if model_seed == 1 and (
+        seed0_observations is None or not seed0_observations.is_file()
+    ):
+        missing_path = (
+            "--seed0-observations was not provided"
+            if seed0_observations is None
+            else f"seed-0 observation CSV does not exist: {seed0_observations}"
+        )
+        _write_accuracy_only_result(
+            output_dir,
+            checkpoint_label,
+            checkpoint_step,
+            model_seed,
+            accuracy_rows,
+            "missing_seed0_observations",
+            (
+                f"Full-split accuracies passed the 80% gate, but {missing_path}. "
+                "No patching was run."
+            ),
+        )
+        print("Missing seed-0 patch observations; stopping before patching.")
+        return output_dir
+
+    pairs = select_counterfactual_pairs(
+        training_expressions,
+        heldout_expressions,
+        max_degree=int(configuration["max_degree"]),
+        pair_count=pair_count,
+        seed=seed,
+    )
     print(
         f"Pairs: {len(pairs)}; original held-out anchors: "
         f"{len({pair.anchor_expression for pair in pairs})}"
     )
-    print("Only model weights are restored; no optimizer or training loop is used.")
     rows: list[dict[str, Any]] = []
     for operation in ("D", "I"):
         print(f"Running single-position {operation} patching...")
@@ -549,17 +841,102 @@ def run_analysis(
             )
         )
     summary_rows = _cluster_bootstrap_summary(rows, bootstrap_replicates, seed)
+    paired_summary_rows = _paired_operation_difference_summary(
+        rows, bootstrap_replicates, seed, model_seed
+    )
+    operation_summary_by_seed = [
+        {**row, "seed": model_seed} for row in summary_rows
+    ]
+    paired_summary_by_seed = paired_summary_rows[:]
+    if model_seed == 1:
+        if seed0_observations is None:
+            raise ValueError("seed-1 patching requires seed-0 observations")
+        seed0_rows = _read_observation_rows(seed0_observations)
+        seed0_operation_rows = _cluster_bootstrap_summary(
+            seed0_rows, bootstrap_replicates, seed
+        )
+        seed0_paired_rows = _paired_operation_difference_summary(
+            seed0_rows, bootstrap_replicates, seed, model_seed=0
+        )
+        operation_summary_by_seed = [
+            *({**row, "seed": 0} for row in seed0_operation_rows),
+            *operation_summary_by_seed,
+        ]
+        paired_summary_by_seed = [*seed0_paired_rows, *paired_summary_rows]
+        if (
+            len(seed0_operation_rows) != 8
+            or any(int(row["pair_count"]) != 200 for row in seed0_operation_rows)
+            or len(seed0_paired_rows) != 4
+            or any(int(row["pair_count"]) != 200 for row in seed0_paired_rows)
+        ):
+            raise ValueError(
+                "seed-0 observations must contain all four heads, both "
+                "operations, and 200 complete pairs"
+            )
+
+    most_effective_heads: dict[str, dict[str, int]] = {}
+    operation_dependence: dict[str, dict[str, Any]] = {}
+    for seed_value in sorted({int(row["seed"]) for row in operation_summary_by_seed}):
+        most_effective_heads[str(seed_value)] = {}
+        for operation in ("D", "I"):
+            candidates = [
+                row
+                for row in operation_summary_by_seed
+                if int(row["seed"]) == seed_value
+                and row["operation"] == operation
+            ]
+            most_effective_heads[str(seed_value)][operation] = int(
+                min(candidates, key=lambda row: float(row["mean_margin_change"]))[
+                    "head"
+                ]
+            )
+        paired_for_seed = [
+            row
+            for row in paired_summary_by_seed
+            if int(row["seed"]) == seed_value
+        ]
+        operation_dependence[str(seed_value)] = {
+            "stronger_i_effect_heads": [
+                int(row["head"])
+                for row in paired_for_seed
+                if float(row["ci95_high"]) < 0
+            ],
+            "stronger_d_effect_heads": [
+                int(row["head"])
+                for row in paired_for_seed
+                if float(row["ci95_low"]) > 0
+            ],
+            "no_clear_difference_heads": [
+                int(row["head"])
+                for row in paired_for_seed
+                if float(row["ci95_low"]) <= 0 <= float(row["ci95_high"])
+            ],
+        }
+
+    if model_seed == 1 and len(paired_summary_by_seed) != 8:
+        raise ValueError(
+            "seed comparison requires a valid four-head paired I-D summary "
+            "for both seeds"
+        )
     _write_csv(
         output_dir / "position_patch_pairs.csv",
         [asdict(pair) for pair in pairs],
     )
     _write_csv(output_dir / "position_patch_observations.csv", rows)
-    _write_csv(output_dir / "position_patch_summary.csv", summary_rows)
+    _write_csv(
+        output_dir / "position_patch_summary.csv", operation_summary_by_seed
+    )
+    _write_csv(
+        output_dir / "position_patch_i_minus_d_summary.csv",
+        paired_summary_by_seed,
+    )
     summary = {
         "status": "complete",
         "checkpoint": checkpoint_label,
-        "checkpoint_step": 25_000,
+        "checkpoint_step": checkpoint_step,
+        "seed": model_seed,
         "device": str(selected_device),
+        "split_exact_accuracy": accuracy_rows,
         "pair_count": len(pairs),
         "pairs_per_input_power": dict(
             sorted(Counter(pair.changed_input_power for pair in pairs).items())
@@ -590,12 +967,19 @@ def run_analysis(
             f"95% percentile cluster bootstrap with {bootstrap_replicates} "
             "replicates, resampling original held-out anchor polynomials"
         ),
+        "operation_head_results": operation_summary_by_seed,
+        "paired_i_minus_d_results": paired_summary_by_seed,
+        "most_effective_heads_by_seed": most_effective_heads,
+        "operation_dependence_by_seed": operation_dependence,
+        "head_numbers_are_matched_across_seeds": False,
         "checkpoint_weights_modified": False,
         "optimizer_state_restored_or_used": False,
         "outputs": [
+            "split_exact_accuracy.csv",
             "position_patch_pairs.csv",
             "position_patch_observations.csv",
             "position_patch_summary.csv",
+            "position_patch_i_minus_d_summary.csv",
             "analysis_report.md",
             "summary.json",
         ],
@@ -606,7 +990,17 @@ def run_analysis(
     lines = [
         "# Single-position coefficient patching",
         "",
-        f"- Checkpoint: `{checkpoint_label}` (step 25,000)",
+        f"- Checkpoint: `{checkpoint_label}` (step 25,000; seed {model_seed})",
+        "",
+        "## Full-split exact accuracy",
+        "",
+        *_accuracy_report_lines(accuracy_rows),
+        "",
+        "The training values evaluate every example in the regenerated training "
+        "split; held-out values evaluate every held-out example.",
+        "",
+        "## Single-position head effects",
+        "",
         f"- Held-out counterfactual pairs: {len(pairs)}",
         f"- Original held-out anchor polynomials: {summary['original_heldout_anchor_count']}",
         "- Each pair has unchanged term support and differs in one coefficient. "
@@ -623,15 +1017,49 @@ def run_analysis(
         "held-out anchor polynomials. They quantify pair-sampling uncertainty, "
         "not model-training variability.",
         "",
-        "| Operation | Head | Pairs | Anchor clusters | Baseline margin | Patched margin | Change (95% CI) |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| Seed | Operation | Head | Pairs | Anchor clusters | Baseline margin | Patched margin | Change (95% CI) |",
+        "|---:|---|---:|---:|---:|---:|---:|---:|",
     ]
-    for row in summary_rows:
+    for row in operation_summary_by_seed:
         lines.append(
-            f"| {row['operation']} | {row['head']} | {row['pair_count']} | "
+            f"| {row['seed']} | {row['operation']} | {row['head']} | "
+            f"{row['pair_count']} | "
             f"{row['anchor_cluster_count']} | {row['mean_base_margin']:.3f} | "
             f"{row['mean_patched_margin']:.3f} | {row['mean_margin_change']:.3f} "
             f"[{row['ci95_low']:.3f}, {row['ci95_high']:.3f}] |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Paired operation difference (I effect − D effect)",
+            "",
+            "Each pair's two directions are averaged within operation, then "
+            "I minus D is bootstrapped using the same resampled anchor clusters. "
+            "Head numbers are summarized within each seed and are not matched "
+            "across seeds.",
+            "",
+            "| Seed | Head | Pairs | Anchor clusters | I−D effect change (95% CI) |",
+            "|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for row in paired_summary_by_seed:
+        lines.append(
+            f"| {row['seed']} | {row['head']} | {row['pair_count']} | "
+            f"{row['anchor_cluster_count']} | "
+            f"{row['mean_i_minus_d_margin_change']:.3f} "
+            f"[{row['ci95_low']:.3f}, {row['ci95_high']:.3f}] |"
+        )
+    lines.extend(["", "## Within-seed head summaries", ""])
+    for seed_value in sorted({int(row["seed"]) for row in operation_summary_by_seed}):
+        dependency = operation_dependence[str(seed_value)]
+        lines.append(
+            f"- Seed {seed_value}: strongest D donorward shift is head "
+            f"{most_effective_heads[str(seed_value)]['D']}; strongest I shift "
+            f"is head {most_effective_heads[str(seed_value)]['I']}. "
+            f"Paired I−D intervals are below zero for heads "
+            f"{dependency['stronger_i_effect_heads']}, above zero for heads "
+            f"{dependency['stronger_d_effect_heads']}, and include zero for "
+            f"{dependency['no_clear_difference_heads']}."
         )
     (output_dir / "analysis_report.md").write_text(
         "\n".join(lines) + "\n", encoding="utf-8"
@@ -651,16 +1079,17 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--pairs", type=int, default=200)
     parser.add_argument("--bootstrap-replicates", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--seed0-observations", type=Path)
     parser.add_argument("--require-drive", action="store_true")
     args = parser.parse_args()
     if (
         args.batch_size < 1
-        or args.pairs < 200
+        or args.pairs != 200
         or args.bootstrap_replicates < 1
     ):
         parser.error(
             "batch size and bootstrap replicates must be positive; "
-            "pair count must be at least 200"
+            "pair count must be exactly 200"
         )
     return args
 
@@ -669,6 +1098,11 @@ def main() -> None:
     args = _parse_args()
     checkpoint_path = args.checkpoint.expanduser().resolve()
     output_dir = args.output_dir.expanduser().resolve()
+    seed0_observations = (
+        args.seed0_observations.expanduser().resolve()
+        if args.seed0_observations is not None
+        else None
+    )
     if not checkpoint_path.is_file():
         raise FileNotFoundError(f"checkpoint does not exist: {checkpoint_path}")
     if args.require_drive:
@@ -679,6 +1113,11 @@ def main() -> None:
             raise SystemExit("checkpoint must be inside mounted Drive")
         if not output_dir.is_relative_to(drive_root):
             raise SystemExit("output directory must be inside mounted Drive")
+        if (
+            seed0_observations is not None
+            and not seed0_observations.is_relative_to(drive_root)
+        ):
+            raise SystemExit("seed-0 observations must be inside mounted Drive")
     try:
         checkpoint = torch.load(
             checkpoint_path, map_location="cpu", weights_only=True
@@ -694,6 +1133,7 @@ def main() -> None:
         pair_count=args.pairs,
         bootstrap_replicates=args.bootstrap_replicates,
         seed=args.seed,
+        seed0_observations=seed0_observations,
     )
 
 
