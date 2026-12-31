@@ -82,13 +82,22 @@ class HeadAnalysisTests(unittest.TestCase):
         examples = [
             _make_example("2*x^2+3*x+1", "I"),
             _make_example("x^2+2*x+1", "I"),
+            _make_example("5", "D"),
         ]
         rows = collect_attention_rows(
-            model, examples, vocabulary, torch.device("cpu"), 2, "trained"
+            model, examples, vocabulary, torch.device("cpu"), 3, "trained"
         )
 
         targets = {example.input_expression: example.target for example in examples}
         self.assertTrue(any(row["target_role"] == "power" for row in rows))
+        self.assertTrue(
+            any(
+                row["input_expression"] == "5"
+                and row["target_expression"] == "0"
+                and row["target_char"] == "0"
+                for row in rows
+            )
+        )
         self.assertEqual(
             {row["input_term_power"] for row in rows},
             {0, 1, 2},

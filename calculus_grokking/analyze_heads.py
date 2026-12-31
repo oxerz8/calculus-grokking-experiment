@@ -236,6 +236,10 @@ def _coefficient_map(expression: str) -> dict[int, Fraction]:
 
 def _terms(expression: str) -> list[dict[str, Any]]:
     parsed = _coefficient_map(expression)
+    if expression == "0":
+        return [
+            {"start": 0, "stop": 1, "text": "0", "power": 0, "coefficient": 0.0}
+        ]
     result: list[dict[str, Any]] = []
     for match in re.finditer(r"[+-]?[^+-]+", expression):
         text = match.group(0)
@@ -249,10 +253,6 @@ def _terms(expression: str) -> list[dict[str, Any]]:
                 "power": power,
                 "coefficient": float(coefficient),
             }
-        )
-    if expression == "0" and not result:
-        result.append(
-            {"start": 0, "stop": 1, "text": "0", "power": 0, "coefficient": 0.0}
         )
     if not parsed and expression != "0":
         raise ValueError(f"could not map polynomial terms for {expression!r}")
