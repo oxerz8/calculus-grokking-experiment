@@ -121,10 +121,8 @@ This read-only analysis uses the 1,000-polynomial, weight-decay-1.0, seed-0
 checkpoint at step 25,000. It measures each head's attention to input terms at
 teacher-forced coefficient/exponent answer positions, single-head resample
 ablation (including D-to-I and I-to-D transfer, random-head controls, and an
-untrained control), and one-coefficient head-output patching. Both polynomials
-in every patch pair come from the original held-out split; no synthetic
-polynomials are added. The regenerated split has 10 eligible same-length pairs
-for this checkpoint configuration.
+untrained control), and one-coefficient head-output patching. The regenerated
+split has 10 eligible same-length pairs for this checkpoint configuration.
 
 In Colab, mount Drive, pull the current code, and install it:
 
@@ -154,6 +152,37 @@ used, and no training occurs. It writes attention, resample-ablation, and
 coefficient-patching CSVs, plots, `analysis_report.md`, and `summary.json` to
 the requested Drive folder. Attention is descriptive; intervention effects
 are evidence about the tested perturbations, not a complete mechanism.
+
+### Single-position coefficient patching
+
+For at least 200 pairs, use this focused read-only analysis. It selects
+counterfactual variants of original held-out anchors, changing exactly one
+coefficient while preserving term support. Variants are excluded from both the
+training and original held-out splits. It runs D and I separately, teacher-forces
+the correct target prefix, and patches one of all four heads at only the query
+position predicting the first differing coefficient character. The report
+includes the change in correct-token-versus-donor-token logit margin and a 95%
+cluster-bootstrap interval over original held-out anchors.
+
+In Colab, mount Drive, then fetch this branch's analysis code and install it.
+Use a new output directory that does not already exist:
+
+```python
+%cd /content/calculus-grokking-experiment
+!git fetch origin oxerz8-calculus-grokking-experiment
+!git checkout FETCH_HEAD
+!python -m pip install -e .
+!python -m calculus_grokking.analyze_position_patching \
+  --checkpoint "/content/drive/MyDrive/calculus-grokking/runs/n1000_d5_c3_lr0.001_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s0_t25000/checkpoints/step_00025000.pt" \
+  --output-dir "/content/drive/MyDrive/calculus-grokking/runs/n1000_d5_c3_lr0.001_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s0_t25000/position_patch_step_00025000_200pairs" \
+  --require-drive --device auto --pairs 200 --batch-size 32
+```
+
+The output includes pair, per-direction observation, and per-head summary CSVs,
+`analysis_report.md`, and `summary.json`. The confidence intervals describe
+pair-sampling uncertainty, not variation across independently trained models.
+Checkpoint weights are read-only; no training or optimizer-state restoration
+occurs.
 
 ## Metrics and limits
 
