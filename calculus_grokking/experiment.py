@@ -8,6 +8,8 @@ import random
 import time
 
 import matplotlib
+from matplotlib.colors import Normalize
+from matplotlib.lines import Line2D
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -165,16 +167,7 @@ def save_activations(
     device: torch.device,
     output_dir: Path,
 ) -> None:
-    model.eval()
-    activations: list[np.ndarray] = []
-    for example in examples:
-        source_ids = torch.tensor(
-            [vocabulary.encode(example.source)], dtype=torch.long, device=device
-        )
-        _, hidden = model(source_ids)
-        activations.append(hidden[0, -1].cpu().numpy())
-
-    values = np.stack(activations)
+    values = collect_activations(model, examples, vocabulary, device)
     centered = values - values.mean(axis=0, keepdims=True)
     left, singular_values, _ = np.linalg.svd(centered, full_matrices=False)
     coordinates = np.zeros((len(examples), 2), dtype=np.float32)
@@ -220,6 +213,115 @@ def save_activations(
     plt.close(figure)
 
 
+@torch.no_grad()
+def collect_activations(
+    model: TinyCausalTransformer,
+    examples: list[Example],
+    vocabulary: Vocabulary,
+    device: torch.device,
+) -> np.ndarray:
+    model.eval()
+    activations: list[np.ndarray] = []
+    for example in examples:
+        source_ids = torch.tensor(
+            [vocabulary.encode(example.source)], dtype=torch.long, device=device
+        )
+        _, hidden = model(source_ids)
+        activations.append(hidden[0, -1].cpu().numpy())
+    return np.stack(activations)
+
+
+def save_activation_trajectory(
+    snapshots: np.ndarray,
+    snapshot_steps: list[int],
+    examples: list[Example],
+    output_dir: Path,
+) -> None:
+    if snapshots.ndim != 3 or snapshots.shape[:2] != (len(snapshot_steps), len(examples)):
+        raise ValueError("activation snapshots must have shape (steps, examples, features)")
+
+    flattened = snapshots.reshape(-1, snapshots.shape[-1])
+    mean = flattened.mean(axis=0, keepdims=True)
+    centered = flattened - mean
+    _, _, components = np.linalg.svd(centered, full_matrices=False)
+    dimensions = min(2, components.shape[0])
+    coordinates = np.zeros((*snapshots.shape[:2], 2), dtype=np.float32)
+    projected = centered @ components[:dimensions].T
+    coordinates[..., :dimensions] = projected.reshape(
+        len(snapshot_steps), len(examples), dimensions
+    )
+    degrees = np.asarray([example.degree for example in examples])
+    operations = np.asarray([example.operation for example in examples])
+
+    np.savez_compressed(
+        output_dir / "activations_over_time.npz",
+        steps=np.asarray(snapshot_steps),
+        activations=snapshots,
+        pca=coordinates,
+        degree=degrees,
+        operation=operations,
+        input_expression=np.asarray([example.input_expression for example in examples]),
+        source=np.asarray([example.source for example in examples]),
+    )
+
+    columns = min(4, len(snapshot_steps))
+    rows = (len(snapshot_steps) + columns - 1) // columns
+    figure, axes = plt.subplots(
+        rows,
+        columns,
+        figsize=(4.2 * columns, 3.5 * rows),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+    )
+    minimum, maximum = int(degrees.min()), int(degrees.max())
+    if minimum == maximum:
+        maximum += 1
+    normalization = Normalize(vmin=minimum, vmax=maximum)
+    scatter = None
+    for index, step in enumerate(snapshot_steps):
+        axis = axes.flat[index]
+        for operation, marker in (("D", "o"), ("I", "^")):
+            selected = operations == operation
+            if selected.any():
+                scatter = axis.scatter(
+                    coordinates[index, selected, 0],
+                    coordinates[index, selected, 1],
+                    c=degrees[selected],
+                    cmap="viridis",
+                    norm=normalization,
+                    marker=marker,
+                    alpha=0.8,
+                )
+        axis.set_title(f"Step {step:,}")
+        axis.grid(alpha=0.2)
+    for axis in axes.flat[len(snapshot_steps) :]:
+        axis.set_visible(False)
+
+    for row in range(rows):
+        axes[row, 0].set_ylabel("Principal component 2")
+    for column in range(columns):
+        axes[rows - 1, column].set_xlabel("Principal component 1")
+    figure.legend(
+        handles=(
+            Line2D([], [], marker="o", linestyle="none", color="gray", label="Differentiation"),
+            Line2D([], [], marker="^", linestyle="none", color="gray", label="Integration"),
+        ),
+        loc="upper right",
+    )
+    if scatter is not None:
+        figure.colorbar(
+            scatter,
+            ax=axes.ravel().tolist(),
+            label="Input polynomial degree",
+            shrink=0.85,
+        )
+    figure.suptitle("Held-out activations across training (shared PCA axes)")
+    figure.subplots_adjust(left=0.08, right=0.88, bottom=0.08, top=0.9, wspace=0.2, hspace=0.35)
+    figure.savefig(output_dir / "activations_pca_over_time.png", dpi=160)
+    plt.close(figure)
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Train a small transformer on polynomial differentiation and integration."
@@ -230,10 +332,12 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--max-degree", type=int, default=5)
     parser.add_argument("--coefficient-bound", type=int, default=3)
     parser.add_argument("--train-fraction", type=float, default=0.8)
-    parser.add_argument("--steps", type=int, default=400)
+    parser.add_argument("--steps", type=int, default=10_000)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--eval-every", type=int, default=50)
+    parser.add_argument("--eval-every", type=int, default=250)
     parser.add_argument("--eval-size", type=int, default=32)
+    parser.add_argument("--activation-every", type=int, default=1_000)
+    parser.add_argument("--activation-size", type=int, default=64)
     parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=2)
@@ -244,8 +348,18 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
-    if args.steps < 1 or args.batch_size < 1 or args.eval_every < 1 or args.eval_size < 1:
-        raise SystemExit("steps, batch-size, eval-every, and eval-size must be positive")
+    if (
+        args.steps < 1
+        or args.batch_size < 1
+        or args.eval_every < 1
+        or args.eval_size < 1
+        or args.activation_every < 1
+        or args.activation_size < 1
+    ):
+        raise SystemExit(
+            "steps, batch-size, eval-every, eval-size, activation-every, "
+            "and activation-size must be positive"
+        )
     if args.device == "cuda" and not torch.cuda.is_available():
         raise SystemExit("CUDA was requested but is not available")
 
@@ -266,6 +380,10 @@ def main() -> None:
     train_probe = eval_rng.sample(train_examples, min(args.eval_size, len(train_examples)))
     held_out_probe = eval_rng.sample(
         held_out_examples, min(args.eval_size, len(held_out_examples))
+    )
+    activation_rng = random.Random(args.seed + 3)
+    activation_probe = activation_rng.sample(
+        held_out_examples, min(args.activation_size, len(held_out_examples))
     )
     vocabulary = Vocabulary()
     max_sequence_length = max(
@@ -290,6 +408,10 @@ def main() -> None:
     output_dir = args.output
     output_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = output_dir / "metrics.csv"
+    activation_snapshots = [
+        collect_activations(model, activation_probe, vocabulary, device)
+    ]
+    activation_steps = [0]
 
     with metrics_path.open("w", newline="", encoding="utf-8") as metrics_file:
         writer = csv.DictWriter(
@@ -345,10 +467,18 @@ def main() -> None:
                     f"exact train/held-out "
                     f"{row['train_exact_accuracy']:.3f}/{row['held_out_exact_accuracy']:.3f}"
                 )
+            if step % args.activation_every == 0 or step == args.steps:
+                activation_snapshots.append(
+                    collect_activations(model, activation_probe, vocabulary, device)
+                )
+                activation_steps.append(step)
 
     save_metric_plot(metrics_path, output_dir / "metrics.png")
     torch.save(model.state_dict(), output_dir / "model.pt")
     save_activations(model, held_out_examples, vocabulary, device, output_dir)
+    save_activation_trajectory(
+        np.stack(activation_snapshots), activation_steps, activation_probe, output_dir
+    )
     metadata = vars(args).copy()
     metadata["output"] = str(args.output)
     metadata["device_used"] = str(device)
