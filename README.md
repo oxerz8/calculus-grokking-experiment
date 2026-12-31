@@ -83,6 +83,38 @@ python -m calculus_grokking --seed 0 --num_polys 256 --steps 25000 --batch_size 
 The updated evaluation still uses a fixed train subset and evaluates all
 held-out examples, rather than the previous small random probes.
 
+## Analyzing a saved checkpoint
+
+The read-only checkpoint analysis collects activations at `=`, fits linear
+probes for operation, degree, and every input coefficient (including zero),
+and reports untrained-model and shuffled-label controls, majority baselines,
+cross-operation transfer, mean ablations, and paired D/I activation patching.
+It regenerates the original polynomial split from checkpoint configuration and
+seed, so probe testing uses only polynomials held out from model training.
+
+After mounting Drive, update the Colab checkout and run the analysis against
+the run folder. The script selects the highest-step checkpoint in that folder
+and prints the exact checkpoint path and step; if step 25,000 is absent, it
+uses the highest saved step (for example, step 24,000):
+
+```python
+%cd /content/calculus-grokking-experiment
+!git pull
+!python -m pip install -e .
+!python -m calculus_grokking.analyze_checkpoint \
+  --run-dir "/content/drive/MyDrive/calculus-grokking/runs/<run-folder>" \
+  --require-drive --device auto --batch-size 128
+```
+
+Analysis artifacts are written to a new `analysis_step_<step>` folder inside
+the run directory. It contains `analysis_report.md`, `summary.json`, CSV tables
+for probes, ablations, and patching, and compact PNG plots. The model checkpoint
+is loaded in evaluation mode; its weights are not modified and its optimizer
+state is not restored or used.
+Only the requested linear probes are trained. Probe accuracy indicates linear
+readability, not causal use; ablation and patching are activation interventions
+and do not by themselves establish a complete mechanism.
+
 ## Metrics and limits
 
 Polynomial coefficients and integration targets use exact rational arithmetic.
