@@ -13,6 +13,7 @@ from calculus_grokking.data import Example, Vocabulary, build_splits
 from calculus_grokking.experiment import (
     _parse_args,
     _encoded_batch,
+    _restore_rng_state,
     _save_checkpoint,
     _sample_train_probe,
     _validate_drive_output,
@@ -183,6 +184,27 @@ class MetricPlotTests(unittest.TestCase):
         self.assertIn("optimizer_state_dict", checkpoint)
         self.assertIn("batch_rng_state", checkpoint)
         self.assertIn("rng_state", checkpoint)
+
+    def test_cuda_rng_state_is_moved_back_to_cpu_before_restoring(self) -> None:
+        cpu_state = torch.tensor([1, 2, 3], dtype=torch.uint8)
+        mapped_state = type(
+            "MappedState",
+            (),
+            {"cpu": lambda self: cpu_state},
+        )()
+        rng_state = {
+            "python": random.getstate(),
+            "torch": cpu_state,
+            "cuda": [mapped_state],
+        }
+        with (
+            patch("calculus_grokking.experiment.torch.cuda.is_available", return_value=True),
+            patch("calculus_grokking.experiment.torch.set_rng_state"),
+            patch("calculus_grokking.experiment.torch.cuda.set_rng_state_all") as restore_cuda,
+            patch("calculus_grokking.experiment.random.setstate"),
+        ):
+            _restore_rng_state(rng_state)
+        restore_cuda.assert_called_once_with([cpu_state])
 
     def test_drive_output_requires_mounted_root_and_destination_inside_it(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

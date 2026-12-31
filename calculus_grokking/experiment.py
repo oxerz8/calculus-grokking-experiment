@@ -629,6 +629,14 @@ def _save_checkpoint(
     temporary_path.replace(checkpoint_path)
 
 
+def _restore_rng_state(rng_state: dict[str, object]) -> None:
+    random.setstate(rng_state["python"])
+    torch.set_rng_state(rng_state["torch"].cpu())
+    cuda_states = rng_state["cuda"]
+    if torch.cuda.is_available() and cuda_states is not None:
+        torch.cuda.set_rng_state_all([state.cpu() for state in cuda_states])
+
+
 def main() -> None:
     args = _parse_args()
     positive_values = (
@@ -793,11 +801,7 @@ def main() -> None:
         high_accuracy_evaluations = int(
             checkpoint.get("high_accuracy_evaluations", 0)
         )
-        rng_state = checkpoint["rng_state"]
-        random.setstate(rng_state["python"])
-        torch.set_rng_state(rng_state["torch"].cpu())
-        if torch.cuda.is_available() and rng_state["cuda"] is not None:
-            torch.cuda.set_rng_state_all(rng_state["cuda"])
+        _restore_rng_state(checkpoint["rng_state"])
         if not metrics_path.is_file() or not activation_path.is_file():
             raise SystemExit("resume directory is missing metrics or activation history")
         with np.load(activation_path) as saved_activations:
