@@ -561,7 +561,6 @@ def _validate_run_configuration(configuration: dict[str, Any]) -> int:
     expected_floats = {
         "term_probability": 0.55,
         "train_fraction": 0.8,
-        "learning_rate": 1e-3,
         "weight_decay": 1.0,
         "dropout": 0.0,
         "early_stop_threshold": 0.99,
@@ -573,6 +572,22 @@ def _validate_run_configuration(configuration: dict[str, Any]) -> int:
         for key, value in expected_floats.items()
     ):
         raise ValueError("checkpoint does not match the shared seed-0/seed-1 run settings")
+    allowed_learning_rates = (1e-3,) if model_seed == 0 else (1e-3, 3e-4)
+    if not any(
+        math.isclose(
+            float(configuration["learning_rate"]),
+            learning_rate,
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        )
+        for learning_rate in allowed_learning_rates
+    ):
+        allowed = " or ".join(
+            f"{learning_rate:g}" for learning_rate in allowed_learning_rates
+        )
+        raise ValueError(
+            f"unsupported learning rate for seed {model_seed}; expected {allowed}"
+        )
     if [float(value) for value in configuration["betas"]] != [0.9, 0.98]:
         raise ValueError("checkpoint AdamW betas must remain 0.9 and 0.98")
     if (

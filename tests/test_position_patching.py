@@ -65,6 +65,10 @@ class PositionPatchingTests(unittest.TestCase):
         self.assertEqual(_validate_run_configuration(self._configuration(0)), 0)
         self.assertEqual(_validate_run_configuration(self._configuration(1)), 1)
 
+        lower_learning_rate = self._configuration(1)
+        lower_learning_rate["learning_rate"] = 3e-4
+        self.assertEqual(_validate_run_configuration(lower_learning_rate), 1)
+
         resumed = self._configuration(1)
         resumed["resume_checkpoint"] = "/drive/run/checkpoints/step_00001000.pt"
         self.assertEqual(_validate_run_configuration(resumed), 1)
@@ -73,6 +77,16 @@ class PositionPatchingTests(unittest.TestCase):
         changed_setting["weight_decay"] = 0.1
         with self.assertRaisesRegex(ValueError, "shared seed-0/seed-1"):
             _validate_run_configuration(changed_setting)
+
+        wrong_seed_learning_rate = self._configuration(0)
+        wrong_seed_learning_rate["learning_rate"] = 3e-4
+        with self.assertRaisesRegex(ValueError, "unsupported learning rate"):
+            _validate_run_configuration(wrong_seed_learning_rate)
+
+        unsupported_learning_rate = self._configuration(1)
+        unsupported_learning_rate["learning_rate"] = 5e-4
+        with self.assertRaisesRegex(ValueError, "unsupported learning rate"):
+            _validate_run_configuration(unsupported_learning_rate)
 
     def test_seed_changes_generated_polynomials_and_split(self) -> None:
         split_zero = build_splits(n_polynomials=100, seed=0)
@@ -173,9 +187,11 @@ class PositionPatchingTests(unittest.TestCase):
             return rows
 
         seed0_rows = fake_observations("D") + fake_observations("I")
+        seed1_configuration = self._configuration(1)
+        seed1_configuration["learning_rate"] = 3e-4
         checkpoint = {
             "step": 25_000,
-            "configuration": self._configuration(1),
+            "configuration": seed1_configuration,
             "model_state_dict": model.state_dict(),
         }
         mocked_metrics = {

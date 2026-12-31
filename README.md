@@ -232,6 +232,20 @@ The paired I-minus-D intervals use the same pairs, directions, and resampled
 anchor clusters within each seed. Head identities are summarized separately
 within seed; head numbers are not matched across seeds.
 
+For the seed-1 lower-learning-rate follow-up, the analyzer accepts learning
+rate `0.0003` for seed 1 while retaining the seed-0 baseline at `0.001`.
+All other run settings must still match. Point the checkpoint and output paths
+at the `runs_seed1_lr0003` run:
+
+```python
+!python -m calculus_grokking.analyze_position_patching \
+  --checkpoint "/content/drive/MyDrive/calculus-grokking/runs_seed1_lr0003/n1000_d5_c3_lr0.0003_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s1_t25000/checkpoints/step_00025000.pt" \
+  --output-dir "/content/drive/MyDrive/calculus-grokking/runs_seed1_lr0003/n1000_d5_c3_lr0.0003_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s1_t25000/position_patch_step_00025000_200pairs_lr0003" \
+  --seed0-observations "/content/drive/MyDrive/calculus-grokking/runs/n1000_d5_c3_lr0.001_wd1_b0.9-0.98_L1h4f512_ln1rdo0_bs512_ev500_eq1_p0.55tf0.8_ck1000tr500_es1-0.99x5_s0_t25000/position_patch_step_00025000_200pairs/position_patch_observations.csv" \
+  --require-drive --device auto --pairs 200 --batch-size 32 \
+  --bootstrap-replicates 2000
+```
+
 ## Metrics and limits
 
 Polynomial coefficients and integration targets use exact rational arithmetic.
